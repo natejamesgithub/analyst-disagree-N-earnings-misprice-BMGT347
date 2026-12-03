@@ -1,14 +1,12 @@
 """Build the event-level panel, sample exclusions and reproducibility audit."""
-
 from collections import Counter
 from dataclasses import asdict
 import hashlib
 import platform
-
 import numpy as np
 import pandas as pd
-
 from . import clean_compustat, clean_crsp, clean_ibes, links
+from ..features.abnormal_returns import event_paths
 from .common import DataError, Study, parser
 from .storage import publish
 
@@ -325,7 +323,12 @@ def run(input_dir, config, output_dir, clean_dir=None):
         "event_timing": panel["timing"].value_counts().to_dict(),
         "fundamentals_status": panel["fundamentals_status"].value_counts().to_dict(),
     }
-    publish(output_dir, {"event_panel": panel, "excluded_events": excluded}, audit)
+    daily, market, _ = tables["crsp"]
+    paths = event_paths(panel, daily, market)
+    audit["event_abnormal_return_rows"] = len(paths)
+    publish(output_dir, {
+        "event_panel": panel, "excluded_events": excluded, "event_abnormal_returns": paths,
+    }, audit)
     print(f"Wrote {len(panel)} events and {len(excluded)} exclusions to {output_dir}")
     if panel.empty:
         print("Event panel is empty. Review excluded_events.csv, audit.json and the sample dates.")

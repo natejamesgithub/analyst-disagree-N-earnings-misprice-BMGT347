@@ -74,6 +74,7 @@ Pass the same `--config` to every stage when using a custom file. The staged mer
 | --- | --- |
 | `event_panel.csv` | One row per matched PERMNO and fiscal quarter with timing, input dates, identifiers, controls, and outcomes. Read GVKEY and I/B/E/S ticker as strings. Retain blank values and select complete cases per specification. |
 | `excluded_events.csv` | Excluded ticker-quarter observations with reason codes and forecast-screening counts where evaluated. Duplicate ticker histories mapping to the same security-quarter are excluded when multiple candidate rows survive. |
+| `event_abnormal_returns.csv` | Daily abnormal returns for each panel event from session −1 to +60 (`permno, pends, day, date, abret`). Sessions with a missing stock return are omitted. Used for CAR-path figures. |
 | `audit.json` | Input SHA-256 hashes, effective configuration, runtime versions, validated row counts, exclusion counts, timing counts, and per-column missing counts. A staged run hashes the staged inputs it reads. |
 
 The event panel supports an observational analysis. Daily returns for an intraday announcement include the pre-release part of that session. The event windows can overlap across quarters or firms, and complete long-horizon windows can favor securities with continuous trading. I/B/E/S revisions and contributor coverage can vary by vendor snapshot. Use independently verified initial actuals for the surprise measure and record the extraction date.

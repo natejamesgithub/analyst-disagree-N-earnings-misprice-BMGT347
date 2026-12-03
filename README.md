@@ -403,9 +403,10 @@ bmgt347-final-project/
 │       └── figures.py
 │
 ├── tests/
-│   ├── test_data_cleaning.py
+│   ├── test_pipeline.py
 │   ├── test_features.py
-│   └── test_returns.py
+│   ├── test_analysis.py
+│   └── test_figures.py
 │
 ├── outputs/
 │   ├── figures/
@@ -484,19 +485,62 @@ counts, sample coverage, and results by disagreement group and surprise sign.
 Low, Some, and High Disagreement use pooled thirds of consensus-scaled dispersion,
 with ties kept together. Returns are decimals, so `0.01` means 1%.
 
-Additional analysis modules are under `src/analysis/`.
+### 8. Run the Event Study, Portfolio Sorts, Regressions and Robustness Checks
 
-### 8. Generate Figures
+Each command reads the event panel and writes CSV tables into a new directory.
 
 ```bash
-python src/visualization/figures.py
+python -m src.analysis.event_study --input runs/study/event_panel.csv --paths runs/study/event_abnormal_returns.csv --output-dir outputs/tables/event_study
+python -m src.analysis.portfolio_sorts --input runs/study/event_panel.csv --output-dir outputs/tables/portfolio_sorts
+python -m src.analysis.regressions --input runs/study/event_panel.csv --output-dir outputs/tables/regressions
+python -m src.analysis.robustness --input runs/study/event_panel.csv --output-dir outputs/tables/robustness
 ```
 
-Outputs will be stored in:
+- **Event study** ([`event_study.py`](src/analysis/event_study.py)): mean AR/CARs by surprise
+  sign, SUE quintile, disagreement, coverage and size terciles, high-minus-low differences,
+  and day −1 to +60 CAR paths by surprise sign × disagreement.
+- **Portfolio sorts** ([`portfolio_sorts.py`](src/analysis/portfolio_sorts.py)): SUE quintile ×
+  disagreement tercile cells, the Q5−Q1 surprise spread within each disagreement group, and
+  the High−Low difference in that spread. Inference uses the time series of quarterly
+  portfolio values.
+- **Regressions** ([`regressions.py`](src/analysis/regressions.py)): Benchmark 1, Benchmark 2,
+  SUE × Dispersion, and the full model with controls and year effects, all on one sample per
+  window, plus a model of |CAR[−1,+1]| on dispersion. Regressors are winsorized at 1%/99%,
+  and standard errors are clustered by firm and announcement quarter.
+  `regression_table.csv` is formatted for the paper.
+- **Robustness** ([`robustness.py`](src/analysis/robustness.py)): the full model's interaction
+  coefficient for positive/negative surprises, large/small firms, high/low coverage,
+  volatility and book-to-market, two sample periods, alternative surprise and disagreement
+  measures, outlier treatments, and error clustering.
 
-```text
-outputs/figures/
-outputs/tables/
+Groups and splits use breakpoints within each announcement calendar quarter. Industry
+effects and alternative expected-return benchmarks need additional pipeline fields and are
+not yet included.
+
+### 9. Generate Figures
+
+```bash
+python -m src.visualization.figures --input runs/study/event_panel.csv --paths runs/study/event_abnormal_returns.csv --output-dir outputs/figures
+```
+
+This writes seven PNGs, each with a CSV of the plotted values: SUE and dispersion
+distributions, surprise vs. disagreement, announcement-day abnormal returns, CAR paths by
+disagreement, the surprise × disagreement heatmap, and the fitted interaction effect.
+
+### Try the Analysis on Synthetic Data
+
+```bash
+python -m examples.synthetic_panel runs/synthetic
+python -m src.analysis.regressions --input runs/synthetic/event_panel.csv --output-dir runs/synthetic_regressions
+```
+
+The synthetic panel is invented and has a known positive SUE × Dispersion effect. Use it
+only to check that the code runs.
+
+### Run the Tests
+
+```bash
+python -m unittest discover -s tests -v
 ```
 
 ---

@@ -5,14 +5,13 @@ import subprocess
 import sys
 import tempfile
 import unittest
-
 import numpy as np
 import pandas as pd
-
 from examples.make_demo import write_demo
 from src.data import clean_compustat, clean_crsp, clean_ibes, links
 from src.data.common import DataError, Study
 from src.data.merge_data import build, event_position
+from src.features.abnormal_returns import event_paths
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -70,6 +69,24 @@ class PipelineTest(unittest.TestCase):
         self.assertAlmostEqual(row.car_p2_p60, 0.118)
         self.assertAlmostEqual(row.momentum, 1.003**231 - 1)
         self.assertAlmostEqual(row.volatility, 0)
+
+    def test_daily_paths_reproduce_panel_windows(self):
+        panel, _ = self.build()
+        study = Study.load(self.config)
+        daily, market, _ = clean_crsp.load(self.raw, study)
+        paths = event_paths(panel, daily, market)
+        row = panel.iloc[0]
+        self.assertEqual(len(paths), 62)
+        self.assertEqual(paths["day"].tolist(), list(range(-1, 61)))
+        self.assertEqual(paths.loc[paths["day"] == 0, "date"].item(), row.event_date)
+
+        def window(left, right):
+            return paths.loc[paths["day"].between(left, right), "abret"].sum()
+
+        self.assertAlmostEqual(paths.loc[paths["day"] == 0, "abret"].item(), row.abret_0)
+        self.assertAlmostEqual(window(-1, 1), row.car_m1_p1)
+        self.assertAlmostEqual(window(2, 20), row.car_p2_p20)
+        self.assertAlmostEqual(window(2, 60), row.car_p2_p60)
 
     def test_actual_revision_does_not_replace_original(self):
         self.mutate("ibes_actuals", lambda rows: rows.append(
@@ -204,6 +221,10 @@ class PipelineTest(unittest.TestCase):
         for name in ("event_panel.csv", "excluded_events.csv"):
             self.assertEqual((full / name).read_bytes(), (staged / name).read_bytes())
         self.assertTrue((full / "audit.json").is_file())
+        paths = pd.read_csv(full / "event_abnormal_returns.csv")
+        self.assertEqual(len(paths), 62)
+        self.assertEqual((full / "event_abnormal_returns.csv").read_bytes(),
+                         (staged / "event_abnormal_returns.csv").read_bytes())
         repeat = cli("src.data", full)
         self.assertEqual(repeat.returncode, 2)
         self.assertIn("already exists", repeat.stderr)
