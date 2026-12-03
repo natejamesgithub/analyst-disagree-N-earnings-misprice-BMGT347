@@ -426,11 +426,13 @@ bmgt347-final-project/
 ### 1. Clone the Repository
 
 ```bash
-git clone <repository-url>
-cd bmgt347-final-project
+git clone https://github.com/natejamesgithub/analyst-disagree-N-earnings-misprice-BMGT347.git
+cd analyst-disagree-N-earnings-misprice-BMGT347
 ```
 
 ### 2. Create a Virtual Environment
+
+Use Python 3.11 or later and run all commands from the repository root.
 
 ```bash
 python3 -m venv .venv
@@ -440,49 +442,49 @@ source .venv/bin/activate
 ### 3. Install Dependencies
 
 ```bash
-pip install -r requirements.txt
+python -m pip install -r requirements.txt
 ```
 
 ### 4. Obtain WRDS Data
 
-Required datasets must be downloaded through an authorized WRDS account.
-
-Place the raw datasets in their corresponding directories:
-
-```text
-data/raw/ibes/
-data/raw/crsp/
-data/raw/compustat/
-```
-
-Raw licensed WRDS data should not be committed to the public GitHub repository.
+Follow [the export instructions](DATA_PIPELINE.md#export-private-wrds-inputs)
+and put the eight CSVs directly in `data/raw/`. Keep licensed data and event
+panels out of Git. If you already have the team's event panel, skip to step 7.
 
 ### 5. Build the Analytical Dataset
 
 ```bash
-python src/data/clean_ibes.py
-python src/data/clean_crsp.py
-python src/data/clean_compustat.py
-python src/data/merge_data.py
+python -m src.data --config config.toml --input-dir data/raw --output-dir runs/study
 ```
 
-### 6. Construct Variables
+The pipeline writes `runs/study/event_panel.csv`. To try the code with invented
+data, follow [the synthetic example](DATA_PIPELINE.md#run-the-synthetic-example).
+
+### 6. Feature Calculations
+
+- [`earnings_surprise.py`](src/features/earnings_surprise.py) defines the
+  price-scaled difference between actual and consensus EPS.
+- [`analyst_dispersion.py`](src/features/analyst_dispersion.py) summarizes analyst
+  forecasts and computes consensus-scaled and price-scaled disagreement.
+- [`abnormal_returns.py`](src/features/abnormal_returns.py) computes stock returns
+  minus the CRSP market return over complete trading-session windows.
+
+### 7. Run the Descriptive Analysis
+
+Point `--input` at one event panel. For the full study, use the team's combined
+2005–2025 panel. Choose a new output directory for each run.
 
 ```bash
-python src/features/earnings_surprise.py
-python src/features/analyst_dispersion.py
-python src/features/abnormal_returns.py
+python -m src.analysis.descriptive --input runs/study/event_panel.csv --output-dir outputs/tables/descriptive
 ```
 
-### 7. Run the Analysis
+For the synthetic example, use `runs/demo/event_panel.csv` as the input. The
+script writes seven CSVs with summary statistics, correlations and pairwise
+counts, sample coverage, and results by disagreement group and surprise sign.
+Low, Some, and High Disagreement use pooled thirds of consensus-scaled dispersion,
+with ties kept together. Returns are decimals, so `0.01` means 1%.
 
-```bash
-python src/analysis/descriptive.py
-python src/analysis/event_study.py
-python src/analysis/portfolio_sorts.py
-python src/analysis/regressions.py
-python src/analysis/robustness.py
-```
+Additional analysis modules are under `src/analysis/`.
 
 ### 8. Generate Figures
 
