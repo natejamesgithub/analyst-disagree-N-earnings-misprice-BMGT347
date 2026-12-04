@@ -16,7 +16,7 @@ def load(directory, study):
     required = DAILY + (("dlret",) if study.crsp_format == "legacy" else ())
     daily = read_csv(directory, "crsp_daily", required, optional)
     market = read_csv(directory, "crsp_market", MARKET)
-    names = read_csv(directory, "crsp_names", NAMES)
+    names = load_names(directory)
 
     numbers(daily, "crsp_daily", "permno", minimum=1, integer=True)
     dates(daily, "crsp_daily", "date")
@@ -47,11 +47,17 @@ def load(directory, study):
         raise DataError("crsp_market must contain at least one trading session")
     validate(daily, "crsp_daily", "date", daily["date"].isin(market["date"]))
 
+    return daily, market, names
+
+
+def load_names(directory):
+    """Validate historical metadata independently of the large returns file."""
+    names = read_csv(directory, "crsp_names", NAMES)
     for column in ("permno", "shrcd", "exchcd"):
         numbers(names, "crsp_names", column, integer=True, minimum=1 if column == "permno" else None)
     intervals(names, "crsp_names", "namedt", "nameendt")
     validate(names, "crsp_names", "namedt", names["namedt"].notna())
-    return daily, market, names.drop_duplicates()
+    return names.drop_duplicates()
 
 
 def clean(directory, study):

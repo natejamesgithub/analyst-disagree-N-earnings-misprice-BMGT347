@@ -1,8 +1,9 @@
 """Validate quarterly Compustat book equity and its availability dates."""
 
 import pandas as pd
+import warnings
 
-from .common import dates, identifiers, main_for, numbers, read_csv, unique, validate
+from .common import dates, identifiers, main_for, numbers, read_csv, validate
 
 BASE = ("gvkey", "datadate", "ceqq", "curcdq", "indfmt", "datafmt", "popsrc", "consol")
 
@@ -22,14 +23,26 @@ def load(directory, study):
     dates(frame, "compustat_quarterly", "datadate")
     dates(frame, "compustat_quarterly", availability, nullable=True)
     numbers(frame, "compustat_quarterly", "ceqq", nullable=True)
-    validate(
-        frame, "compustat_quarterly", availability,
-        frame[availability].isna() | frame[availability].ge(frame["datadate"]),
-    )
+    if study.fundamentals == "vintage":
+        validate(
+            frame, "compustat_quarterly", availability,
+            frame[availability].isna() | frame[availability].ge(frame["datadate"]),
+        )
+    # RDQ can precede the fiscal month-end label for 52/53-week reporters.
+    # The lag floor below still delays every proxy value beyond that label.
     keys = ["gvkey", "datadate"]
     if study.fundamentals == "vintage":
         keys.append(availability)
-    frame = unique(frame, "compustat_quarterly", keys).copy()
+    frame = frame.drop_duplicates()
+    conflicting = frame.duplicated(keys, keep=False)
+    conflict_count = len(frame.loc[conflicting, keys].drop_duplicates())
+    if conflict_count:
+        warnings.warn(
+            f"Excluded {conflict_count} conflicting Compustat keys from accounting controls.",
+            stacklevel=2,
+        )
+    frame = frame.loc[~conflicting].copy()
+    frame.attrs["excluded_conflicting_keys"] = conflict_count
     frame["known_date"] = frame[availability]
     if study.fundamentals == "rdq":
         floor = frame["datadate"] + pd.Timedelta(days=study.fundamentals_lag_days)

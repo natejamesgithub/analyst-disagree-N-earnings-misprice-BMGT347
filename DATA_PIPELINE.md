@@ -17,6 +17,21 @@ python -m unittest discover -s tests -v
 
 The invented example produces one event dated February 13, 2023, with two analysts, consensus EPS of 1.10, SUE of 0.015, and CARs of 0.023, 0.038, and 0.118. Its calendar is synthetic. Use a new output directory for every invocation. Input schema headers are under [examples/schemas](examples/schemas/).
 
+## Download directly to your computer
+
+Install `requirements.txt`, then run from the repository root:
+
+```sh
+python -m src.data.download_wrds --run
+```
+
+The terminal prompts for your WRDS username and a hidden password.
+The default `config.wrds.toml` selects 2005–2025 announcements, CRSP CIZ, and
+standard Compustat with the RDQ availability proxy. It prepares and validates
+all eight files, then runs the event-panel builder and descriptive analysis.
+See the repository README for retry behavior, table overrides, account-access
+checks, and the historical-accounting and announcement-clock assumptions.
+
 ## Export private WRDS inputs
 
 Use your institution's WRDS web queries or authorized WRDS SQL session. The pipeline takes locally exported files and runs offline. Download each table as CSV, then select or alias the columns below. CSVs compressed with gzip also work. Use UTF-8, ISO dates (`YYYY-MM-DD`), decimal returns (0.01 means 1%), and blank fields for missing values. Convert vendor-specific missing sentinels and open-date placeholders to blanks before running. Preserve leading zeros in string IDs. Column names are case-insensitive and extra columns are ignored.
@@ -32,7 +47,7 @@ Use your institution's WRDS web queries or authorized WRDS SQL session. The pipe
 | `ccm_link` | CRSP/Compustat Merged Link History, commonly `crsp.ccmxpf_lnkhist`. Export `gvkey, lpermno, linkdt, linkenddt, linktype, linkprim`. [WRDS CCM linking guide](https://wrds-www.wharton.upenn.edu/pages/wrds-research/database-linking-matrix/linking-compustat-with-crsp/) |
 | `compustat_quarterly` | Compustat North America quarterly fundamentals. Export `gvkey, datadate, ceqq, curcdq, indfmt, datafmt, popsrc, consol` with `USD, INDL, STD, D, C`. CEQQ is common equity in USD millions. Also supply `available_date` for vintage mode or `rdq` for the standard quarterly export in proxy mode. |
 
-**CIZ security metadata.** Use historical security information rather than the current header. Alias `secinfostartdt` and `secinfoenddt` to `namedt` and `nameendt`. A canonical recode for this study sets `shrcd=11` for `securitytype='EQUTY'`, `securitysubtype='COM'`, `sharetype='COM'`, `usincflg='Y'`, and `issuertype IN ('CORP','ACOR')`, and `0` otherwise. Map `primaryexch` N/A/Q to `exchcd` 1/2/3 respectively, and other values to 0. The CIZ rule approximates the historical common-share screen. For legacy names data, export the native share and exchange codes. Keep the dated history for ineligible rows as well so the audit can distinguish missing metadata from ineligibility.
+**CIZ security metadata.** Use historical security information rather than the current header. Alias `secinfostartdt` and `secinfoenddt` to `namedt` and `nameendt`. A canonical recode for this study sets `shrcd=11` for `securitytype='EQTY'`, `securitysubtype='COM'`, `sharetype='NS'`, `usincflg='Y'`, and `issuertype IN ('CORP','ACOR')`, and `0` otherwise. Map `primaryexch` N/A/Q to `exchcd` 1/2/3 respectively, and other values to 0. The CIZ rule approximates the historical common-share screen. For legacy names data, export the native share and exchange codes. Keep the dated history for ineligible rows as well so the audit can distinguish missing metadata from ineligibility.
 
 **Legacy CRSP.** Set `crsp_format = "legacy"`. Export DSF returns and add `dlret` from the daily delisting file, aligned to the applicable CRSP market session using the vendor's date convention. Include a row for a delisting-only return if present. The cleaner compounds the stock and delisting legs when both exist and uses the observed leg when only one exists. CIZ uses `dlyret` as supplied.
 

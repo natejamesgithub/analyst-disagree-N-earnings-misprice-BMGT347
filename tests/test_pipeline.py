@@ -88,6 +88,84 @@ class PipelineTest(unittest.TestCase):
         self.assertAlmostEqual(window(2, 20), row.car_p2_p20)
         self.assertAlmostEqual(window(2, 60), row.car_p2_p60)
 
+    def test_month_end_period_label_can_follow_actual_announcement(self):
+        self.mutate("ibes_actuals", lambda rows: rows[0].update(pends="2023-02-28"))
+        self.mutate("ibes_forecasts", lambda rows: [
+            row.update(fpedats="2023-02-28") for row in rows
+        ])
+        panel, excluded = self.build()
+        self.assertEqual(len(panel), 1)
+        self.assertTrue(excluded.empty)
+        self.assertAlmostEqual(panel.iloc[0].sue, 0.015)
+
+    def test_rdq_before_month_end_still_obeys_availability_lag(self):
+        self.settings('fundamentals = "vintage"', 'fundamentals = "rdq"')
+        self.mutate("compustat_quarterly", lambda rows: rows[0].update(rdq="2022-06-27"))
+        panel, _ = self.build()
+        self.assertEqual(panel.iloc[0].fundamentals_known_date, pd.Timestamp("2022-09-28"))
+
+    def test_conflicting_compustat_quarter_is_excluded_from_controls(self):
+        self.mutate("compustat_quarterly", lambda rows: rows.append(dict(rows[0], ceqq="999")))
+        with self.assertWarnsRegex(UserWarning, "Excluded 1 conflicting"):
+            panel, _ = self.build()
+        self.assertTrue(pd.isna(panel.iloc[0].book_to_market))
+
+    def test_reversed_forecast_dates_are_excluded_and_counted(self):
+        self.mutate("ibes_forecasts", lambda rows: rows[1].update(actdats="2023-01-31"))
+        study = Study.load(self.config)
+        with self.assertWarnsRegex(UserWarning, "Excluded 1 forecasts"):
+            forecasts, _ = clean_ibes.load(self.raw, study)
+        self.assertEqual(forecasts.attrs["excluded_activation_before_issue"], 1)
+        self.assertEqual(len(forecasts), 4)
+        with self.assertWarnsRegex(UserWarning, "Excluded 1 forecasts"):
+            panel, _ = self.build()
+        self.assertEqual(panel.iloc[0].analyst_count, 2)
+        self.assertAlmostEqual(panel.iloc[0].consensus_eps, 1.05)
+
+    def test_early_activation_cannot_admit_same_day_issue(self):
+        self.mutate("ibes_forecasts", lambda rows: rows[1].update(
+            anndats="2023-02-10", actdats="2023-02-01", value="999"
+        ))
+        with self.assertWarnsRegex(UserWarning, "Excluded 1 forecasts"):
+            panel, _ = self.build()
+        self.assertAlmostEqual(panel.iloc[0].consensus_eps, 1.05)
+        self.assertLess(panel.iloc[0].last_forecast_date, panel.iloc[0].announcement_date)
+
+    def test_missing_reference_price_excludes_event(self):
+        self.mutate("crsp_daily", lambda rows: next(
+            row for row in rows if row["date"] == "2023-02-09"
+        ).update(prc=""))
+        panel, excluded = self.build()
+        self.assertTrue(panel.empty)
+        self.assertEqual(excluded.iloc[0].reason, "missing_reference_price")
+
+    def test_missing_reference_factor_excludes_event(self):
+        self.mutate("crsp_daily", lambda rows: next(
+            row for row in rows if row["date"] == "2023-02-09"
+        ).update(cfacpr=""))
+        panel, excluded = self.build()
+        self.assertTrue(panel.empty)
+        self.assertEqual(excluded.iloc[0].reason, "missing_actual_split_basis")
+
+    def test_missing_actual_factor_excludes_event(self):
+        self.mutate("crsp_daily", lambda rows: next(
+            row for row in rows if row["date"] == "2023-02-10"
+        ).update(cfacpr=""))
+        panel, excluded = self.build()
+        self.assertTrue(panel.empty)
+        self.assertEqual(excluded.iloc[0].reason, "missing_actual_split_basis")
+
+    def test_missing_shares_keeps_event_with_missing_size_controls(self):
+        self.mutate("crsp_daily", lambda rows: next(
+            row for row in rows if row["date"] == "2023-02-09"
+        ).update(shrout=""))
+        panel, excluded = self.build()
+        self.assertTrue(excluded.empty)
+        self.assertEqual(len(panel), 1)
+        self.assertTrue(pd.isna(panel.iloc[0].market_cap_millions))
+        self.assertTrue(pd.isna(panel.iloc[0].log_market_cap))
+        self.assertAlmostEqual(panel.iloc[0].sue, 0.015)
+
     def test_actual_revision_does_not_replace_original(self):
         self.mutate("ibes_actuals", lambda rows: rows.append(
             dict(rows[0], anndats="2023-02-14", value="4.0")

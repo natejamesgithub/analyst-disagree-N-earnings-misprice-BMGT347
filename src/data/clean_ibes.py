@@ -1,5 +1,7 @@
 """Validate quarterly USD I/B/E/S Detail and Actuals exports."""
 
+import warnings
+
 from .common import (
     clock_seconds, dates, identifiers, main_for, numbers, read_csv, validate,
 )
@@ -37,14 +39,21 @@ def load(directory, study):
         validate(frame, source, column, frame[column].isna() | frame[column].isin(["P", "D"]))
 
     dates(forecasts, "ibes_forecasts", "actdats", nullable=True)
-    validate(
-        forecasts, "ibes_forecasts", "actdats",
-        forecasts["actdats"].isna() | forecasts["actdats"].ge(forecasts["anndats"]),
-    )
+    reversed_dates = forecasts["actdats"].lt(forecasts["anndats"])
+    reversed_count = int(reversed_dates.sum())
+    if reversed_count:
+        warnings.warn(
+            f"Excluded {reversed_count} forecasts with activation before issue date.",
+            stacklevel=2,
+        )
+    forecasts = forecasts.loc[~reversed_dates].copy()
+    forecasts.attrs["excluded_activation_before_issue"] = reversed_count
     timing = actuals.copy()
     clock_seconds(timing, "ibes_actuals", "anntims", nullable=True)
     actuals["ann_seconds"] = timing["anntims"]
-    validate(actuals, "ibes_actuals", "anndats", actuals["anndats"].ge(actuals["pends"]))
+    # I/B/E/S fiscal-period labels can use month-end for 52/53-week reporters.
+    # A valid release can therefore precede pends. Forecast timing is checked
+    # against the actual announcement date when building each event.
     return forecasts.drop_duplicates(), actuals.drop_duplicates()
 
 

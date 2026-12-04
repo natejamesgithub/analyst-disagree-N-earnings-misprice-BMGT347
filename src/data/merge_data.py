@@ -106,7 +106,7 @@ def consensus(rows, when, permno, ticker_links, stock, calendar, basis, eps_basi
     counts["forecasts_unlinked"] = int((~same_security).sum())
     rows = rows[same_security]
     positions = calendar.searchsorted(rows["anndats"], side="right") - 1
-    issue_basis = stock["cfacpr"].reindex(calendar[positions]).to_numpy()
+    issue_basis = stock["cfacpr"].reindex(calendar[positions]).to_numpy(dtype=float, na_value=np.nan)
     issue_basis[positions < 0] = np.nan
     counts["forecasts_missing_split_basis"] = int(np.isnan(issue_basis).sum())
     same_basis = np.isclose(issue_basis, basis, rtol=1e-10, atol=0)
@@ -123,7 +123,7 @@ def returns_window(stock, market, left, right):
     if left < 0 or right >= len(market):
         return None
     sessions = market.index[left:right + 1]
-    values = stock["total_return"].reindex(sessions).to_numpy()
+    values = stock["total_return"].reindex(sessions).to_numpy(dtype=float, na_value=np.nan)
     return values if np.isfinite(values).all() else None
 
 
@@ -155,7 +155,7 @@ def attach_fundamentals(record, ccm, fundamentals, reference, study):
         book_equity_millions=equity,
         fundamentals_status="matched" if pd.notna(equity) else "missing_book_equity",
     )
-    if equity > 0 and record["market_cap_millions"] > 0:
+    if pd.notna(equity) and equity > 0 and record["market_cap_millions"] > 0:
         record["book_to_market"] = equity / record["market_cap_millions"]
 
 
@@ -208,15 +208,18 @@ def build(study, ibes, crsp, compustat, link_tables):
         stock = by_stock.get(permno)
         if stock is None or reference not in stock.index:
             return "missing_reference_price"
-        prior = stock.loc[reference]
-        price, basis = prior["prc"], prior["cfacpr"]
-        if not np.isfinite(price):
+        # A mixed numeric row can coerce float NaNs into pandas NA because
+        # PERMNO is nullable integer. Read scalar columns directly instead.
+        price = stock.at[reference, "prc"]
+        basis = stock.at[reference, "cfacpr"]
+        if pd.isna(price) or not np.isfinite(price):
             return "missing_reference_price"
         # On trading dates, the actual uses announcement-date share units even for
         # after-close news. On nontrading dates, require both adjacent bases to agree.
         announcement_session = calendar[first_session]
         actual_basis = stock["cfacpr"].get(announcement_session, np.nan)
-        if not np.isfinite(actual_basis) or not np.isfinite(basis):
+        if (pd.isna(actual_basis) or pd.isna(basis)
+                or not np.isfinite(actual_basis) or not np.isfinite(basis)):
             return "missing_actual_split_basis"
         if not np.isclose(actual_basis, basis, rtol=1e-10, atol=0):
             return "actual_reference_split_change"
@@ -236,7 +239,8 @@ def build(study, ibes, crsp, compustat, link_tables):
         std = selected["value"].std(ddof=1)
         sue = (base["actual_eps"] - avg) / price
         dispersion = std / abs(avg) if abs(avg) >= study.consensus_floor else np.nan
-        cap = price * prior["shrout"] / 1000
+        shares = stock.at[reference, "shrout"]
+        cap = price * shares / 1000 if pd.notna(shares) else np.nan
         trailing_momentum = returns_window(stock, market, ref - 251, ref - 21)
         trailing_volatility = returns_window(stock, market, ref - 59, ref)
         base.update(
@@ -255,7 +259,12 @@ def build(study, ibes, crsp, compustat, link_tables):
         attach_fundamentals(base, by_ccm.get(permno), by_fund, reference, study)
         return None
 
-    for base, reason in prepare_actuals(actuals, study):
+    for number, (base, reason) in enumerate(prepare_actuals(actuals, study), start=1):
+        if number % 1000 == 0:
+            print(
+                f"Evaluating event {number:,}; {len(records):,} retained so far.",
+                flush=True,
+            )
         reason = reason or evaluate(base)
         if reason:
             rejected.append({**base, "reason": reason})
@@ -304,18 +313,49 @@ def run(input_dir, config, output_dir, clean_dir=None):
                 result[path.name] = hashlib.file_digest(stream, "sha256").hexdigest()
         return result
 
+    missing = [
+        str(directory / f"{name}.csv")
+        for name, directory in used.items()
+        if not (directory / f"{name}.csv").is_file()
+        and not (directory / f"{name}.csv.gz").is_file()
+    ]
+    if missing:
+        raise DataError(
+            "Missing input files (CSV or CSV.gz required): "
+            + ", ".join(missing)
+            + ". See DATA_PIPELINE.md for the WRDS export schemas."
+        )
     before = fingerprints()
-    tables = {name: load(directories[name], study) for name, load in sources.items()}
+    tables = {}
+    for name, load in sources.items():
+        print(f"Loading and validating {name} inputs ...", flush=True)
+        tables[name] = load(directories[name], study)
+    print("Loading historical links and building the event panel ...", flush=True)
     link_tables = links.load(input_dir, study)
     panel, excluded = build(study, **tables, link_tables=link_tables)
     if fingerprints() != before:
         raise DataError("An input changed during this run. Freeze the exports and retry.")
+    years = pd.Index(range(study.start.year, study.end.year + 1), name="year")
+    actual_dates = tables["ibes"][1]["anndats"]
+    coverage = pd.DataFrame({
+        "actual_records": actual_dates.dt.year.value_counts().reindex(years, fill_value=0),
+        "panel_events": pd.to_datetime(panel["announcement_date"]).dt.year.value_counts().reindex(
+            years, fill_value=0
+        ),
+        "excluded_events": pd.to_datetime(excluded["announcement_date"]).dt.year.value_counts().reindex(
+            years, fill_value=0
+        ),
+    }).rename_axis("year").reset_index()
     audit = {
         "study": asdict(study),
         "runtime": {"python": platform.python_version(), "pandas": pd.__version__, "numpy": np.__version__},
         "input_sha256": before,
         "validated_rows": dict(zip(used, map(len, (*tables["ibes"], *tables["crsp"],
                                                    tables["compustat"], *link_tables)))),
+        "ibes_excluded_activation_before_issue": tables["ibes"][0].attrs.get(
+            "excluded_activation_before_issue", 0
+        ),
+        "compustat_excluded_conflicting_keys": tables["compustat"].attrs.get("excluded_conflicting_keys", 0),
         "panel_rows": len(panel),
         "excluded_rows": len(excluded),
         "exclusion_reasons": dict(Counter(excluded["reason"])),
@@ -327,8 +367,12 @@ def run(input_dir, config, output_dir, clean_dir=None):
     paths = event_paths(panel, daily, market)
     audit["event_abnormal_return_rows"] = len(paths)
     publish(output_dir, {
-        "event_panel": panel, "excluded_events": excluded, "event_abnormal_returns": paths,
+        "event_panel": panel, "excluded_events": excluded,
+        "event_abnormal_returns": paths, "annual_coverage": coverage,
     }, audit)
+    empty_years = coverage.loc[coverage["panel_events"].eq(0), "year"].tolist()
+    if empty_years:
+        print(f"Years with zero retained events: {empty_years}. Review annual_coverage.csv.")
     print(f"Wrote {len(panel)} events and {len(excluded)} exclusions to {output_dir}")
     if panel.empty:
         print("Event panel is empty. Review excluded_events.csv, audit.json and the sample dates.")

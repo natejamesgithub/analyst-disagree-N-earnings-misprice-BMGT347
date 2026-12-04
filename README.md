@@ -433,11 +433,13 @@ cd analyst-disagree-N-earnings-misprice-BMGT347
 
 ### 2. Create a Virtual Environment
 
-Use Python 3.11 or later and run all commands from the repository root.
+Use Python 3.14 for the WRDS downloader and run commands from the repository root.
+The pandas/calendar combination in the local Python 3.15 environment crashes
+during import. The Python 3.14 environment has passed the full test suite.
 
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate
+python3.14 -m venv .venv-wrds
+source .venv-wrds/bin/activate
 ```
 
 ### 3. Install Dependencies
@@ -446,20 +448,99 @@ source .venv/bin/activate
 python -m pip install -r requirements.txt
 ```
 
-### 4. Obtain WRDS Data
+### 4. Download Directly From WRDS and Run
 
-Follow [the export instructions](DATA_PIPELINE.md#export-private-wrds-inputs)
-and put the eight CSVs directly in `data/raw/`. Keep licensed data and event
-panels out of Git. If you already have the team's event panel, skip to step 7.
-
-### 5. Build the Analytical Dataset
+From the repository root, run:
 
 ```bash
-python -m src.data --config config.toml --input-dir data/raw --output-dir runs/study
+python -m src.data.download_wrds --run
 ```
 
-The pipeline writes `runs/study/event_panel.csv`. To try the code with invented
-data, follow [the synthetic example](DATA_PIPELINE.md#run-the-synthetic-example).
+Enter your WRDS username and password in the local terminal. Password entry is
+hidden. Approve your institution's MFA request if one arrives. The downloader
+connects to WRDS PostgreSQL over SSL and keeps the password in process memory.
+
+This command uses `config.wrds.toml` for the full 2005–2025 announcement sample.
+It discovers compatible tables available to your account, selects the required
+variables, adds date padding, converts CIZ identifiers and announcement times,
+and adds NYSE session closing times including early closes. It downloads only
+candidate securities identified by the historical I/B/E/S links.
+
+The command writes the eight prepared inputs under `data/raw/`, the event panel
+under `runs/wrds/`, and descriptive tables under `outputs/tables/wrds/`.
+It also saves extraction timestamps, source mappings, query checksums, and input
+hashes in `data/raw/download_manifest.json`.
+
+For an account access check first, run:
+
+```bash
+python -m src.data.download_wrds --check-access
+```
+
+Completed batches remain under `data/.raw.wrds-download/` if a download is
+interrupted. Repeating the same command reuses completed batches after checking
+their hashes. A failed in-progress batch downloads again. After a hard process
+termination, the error may identify a stale `download.lock`; remove that file
+only after confirming the earlier download process has stopped. The manifest
+records each batch's completion time because retries may span vendor updates.
+
+For a download created with the earlier incorrect CIZ security conversion,
+refresh only the security metadata and rebuild into fresh result folders:
+
+```bash
+python -m src.data.download_wrds --repair-names --run --run-dir runs/wrds_fixed --analysis-dir outputs/tables/wrds_fixed
+```
+
+This requires a WRDS login. It updates the metadata file and its manifest hashes.
+The official common-stock conversion uses SecurityType EQTY, SecuritySubType COM,
+ShareType NS, USIncFlg Y, and IssuerType ACOR/CORP, mapped to share codes 10/11.
+[CRSP share-code mapping](https://www.crsp.org/wp-content/uploads/ShareCode.html)
+
+For a new independent extraction, select new destinations:
+
+```bash
+python -m src.data.download_wrds --run --output-dir data/raw_refresh --run-dir runs/refresh --analysis-dir outputs/tables/refresh
+```
+
+The downloaded Compustat data uses the RDQ availability proxy and can contain
+later restatements. Conflicting records for a single accounting key are excluded
+from accounting controls, with the number of keys recorded in the pipeline audit.
+Fiscal month-end labels can follow the actual earnings release date for
+52/53-week reporters. The accounting lag still applies from the labeled period
+end. For U.S. I/B/E/S Detail estimates, blank currency is interpreted as USD only
+when USFIRM is 1 and the Canadian-currency flag is blank. Explicit USD values
+are also accepted. Forecasts whose activation date precedes their issue date
+are excluded, with the count recorded in `audit.json`. Retained forecasts must
+have both dates strictly before the earnings announcement date. Midnight/zero I/B/E/S announcement times are conservatively
+treated as unknown. The default timing policy excludes those trading-day events.
+The source announcement clock is assumed to be New York local time and should
+be checked against the source documentation when a subscription changes.
+
+Account permissions and WRDS table layouts vary. When a required source is
+unavailable, the downloader identifies its role. After identifying an equivalent
+table, use `--table ROLE=schema.table` to override discovery. Overrides must
+satisfy the same field contract. Undated ICLINK tables are rejected. The
+downloader's tests use simulated responses. A live account run confirms your
+subscription's access and source mappings.
+
+Downloading streams one batch at a time. The event-panel builder loads the
+prepared inputs into memory, so a full-universe run can require substantial RAM.
+Smaller announcement-year configurations are supported with the same automatic
+padding.
+
+### 5. Run Again Using Local Inputs
+
+The saved inputs can be reused offline:
+
+```bash
+python -m src.data --config config.wrds.toml --input-dir data/raw --output-dir runs/offline
+python -m src.analysis.descriptive --input runs/offline/event_panel.csv --output-dir outputs/tables/offline
+```
+
+For manual exports, follow [the export instructions](DATA_PIPELINE.md#export-private-wrds-inputs)
+and use the configuration matching their accounting availability fields.
+To try the code with invented data, follow
+[the synthetic example](DATA_PIPELINE.md#run-the-synthetic-example).
 
 ### 6. Feature Calculations
 
@@ -541,7 +622,50 @@ only to check that the code runs.
 
 ```bash
 python -m unittest discover -s tests -v
+
 ```
+
+### 10. Generate Descriptive Research Figures
+
+Use an existing event panel:
+
+```bash
+python -m src.visualization.descriptive_figures --input runs/study/event_panel.csv --output-dir outputs/figures/study
+```
+
+This creates six PNG images and matching PDF figures covering annual event
+counts, analyst disagreement, earnings surprises, surprise-by-disagreement
+CAR heatmaps, surprise-quantile drift patterns, and analyst coverage over time.
+Choose a fresh destination for each invocation.
+
+Disagreement groups match the descriptive tables. CAR figures use basis points,
+with 100 basis points equal to 1%. Each mean uses the events with an observed
+return for its particular horizon. The disagreement histogram displays the
+0th–99th percentiles and the surprise histogram displays the 1st–99th
+percentiles. These display limits leave the underlying event panel intact.
+The figure manifest records the input hash, software versions and display
+bounds. These figures show descriptive relationships and carry no significance
+tests.
+
+### 11. Check Study Coverage
+
+The default configuration selects announcement dates from 2005 through 2025.
+Supply all eight WRDS exports for that period. CRSP inputs need at least 252
+trading sessions before the first announcement and 61 after the last.
+Forecast history needs the 90-day lookback, and fundamentals need the earlier
+quarters used for controls.
+
+Inspect `runs/study/annual_coverage.csv` after the pipeline runs. It includes
+every configured year, even years with zero observations. `actual_records`
+counts exported actual rows by announcement year, including revision rows.
+`panel_events` counts retained events and `excluded_events` counts excluded
+candidate events. Review `audit.json` and `excluded_events.csv` for attrition.
+
+The default `fundamentals = "vintage"` requires historical accounting values
+with `available_date`. For ordinary Compustat quarterly exports with `rdq`,
+set `fundamentals = "rdq"` in your configuration. This proxy can still contain
+later revisions and should be disclosed in the report.
+
 
 ---
 
